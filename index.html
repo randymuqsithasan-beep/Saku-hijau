@@ -1411,6 +1411,12 @@
             </tfoot>
           </table>
         </div>
+
+        <div id="paginationTabungan" class="d-flex justify-content-between align-items-center mt-2 no-print" style="display: none !important; font-size: 12px;">
+          <button type="button" class="btn btn-sm btn-dark" id="btnPrevTabungan" onclick="gantiHalamanTabungan(-1)">&laquo; Sebelumnya</button>
+          <span id="infoHalamanTabungan" class="fw-bold">Halaman 1</span>
+          <button type="button" class="btn btn-sm btn-dark" id="btnNextTabungan" onclick="gantiHalamanTabungan(1)">Berikutnya &raquo;</button>
+        </div>
       </div>
     </div>
 
@@ -1446,6 +1452,7 @@
             <div class="mt-1">
               <div>Nasabah saldo cukup: <span id="infoJumlahEligible" class="fw-bold">0</span> orang</div>
               <div>Potongan per nasabah: <span id="infoPotonganPer" class="fw-bold text-danger">Rp 0</span></div>
+              <div>Sisa pembulatan ke kas: <span id="infoSisaKeKas" class="fw-bold text-primary">Rp 0</span></div>
             </div>
           </div>
 
@@ -1626,7 +1633,7 @@
 
 <script>
 // ============================================================
-// 1. KONFIGURASI SUPABASE (GANTI DENGAN PROJECT ANDA)
+// 1. KONFIGURASI SUPABASE
 // ============================================================
 const SUPABASE_URL = 'https://insedjmqoyzeyicliuyd.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imluc2Vkam1xb3l6ZXlpY2xpdXlkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzNzYzOTcsImV4cCI6MjExMTk1MjM5N30.o5K6KVyyRJP6R6Au_XhVJrmX-G8OJx9UO8t1HwcMO7E';
@@ -1634,7 +1641,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // ============================================================
-// 2. VARIABEL GLOBAL & HELPER
+// 2. VARIABEL GLOBAL & HELPER (ZONA WAKTU ASIA/JAKARTA - WIB)
 // ============================================================
 let session = {};
 let dataNasabahLengkap = [];
@@ -1646,129 +1653,341 @@ let cacheDataJual = [];
 let cacheSemuaNasabah = [];
 let cacheRiwayatPenarikan = [];
 let semuaDataTabungan = [];
+let saldoBersihTabungan = 0;
 let currentPage = 1;
 const rowsPerPage = 20;
 let periodeTampil = null;
 let chartTrenPublic = null;
 let chartJenisPublic = null;
+let parsedCSVHeaders = [];
 let parsedCSVRows = [];
 
 const fmtRp = n => 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID');
+const fmtHargaKg = n => 'Rp ' + (Number(n) || 0).toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 const fmtNum = n => (Number(n) || 0).toLocaleString('id-ID');
 const fmtKg = n => (Number(n) || 0).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' Kg';
 
+// Tanggal hari ini dalam zona waktu Asia/Jakarta (WIB) - selaras GAS Utilities.formatDate(..., "Asia/Jakarta", "yyyy-MM-dd")
+function todayWIB() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+}
+
+// Timestamp RefID selaras GAS (yyyyMMdd-HHmmss WIB)
+function formatTimestampRefWIB() {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  }).formatToParts(new Date());
+  const m = {};
+  parts.forEach(p => { m[p.type] = p.value; });
+  return `${m.year}${m.month}${m.day}-${m.hour}${m.minute}${m.second}`;
+}
+
+// Helper normalisasi tanggal ke YYYY-MM-DD murni (DD/MM/YYYY, YYYY-MM-DD, maupun ISO Timestamp)
+function normDate(val) {
+  if (!val) return '';
+  const s = String(val).trim();
+  if (s.includes('/')) {
+    const cleanPart = s.split(' ')[0];
+    const parts = cleanPart.split('/');
+    if (parts.length === 3) {
+      const [d, m, y] = parts;
+      const fullYear = y.length === 2 ? '20' + y : y;
+      return `${fullYear}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    }
+  }
+  return s.slice(0, 10);
+}
+
 function isoToIndo(iso) {
-  if (!iso || !iso.includes('-')) return iso || '';
-  const [y, m, d] = iso.split('-');
+  const clean = normDate(iso);
+  if (!clean || !clean.includes('-')) return clean || '';
+  const [y, m, d] = clean.split('-');
   return `${d.padStart(2, '0')}/${m.padStart(2, '0')}/${y}`;
 }
 
 function indoToIso(indo) {
-  if (!indo || !indo.includes('/')) return indo || '';
-  const [d, m, y] = indo.split('/');
-  return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  return normDate(indo);
+}
+
+// Helper SHA-256 Hex (64 karakter lowercase - standar baru GAS) & SHA-256 Base64 (kompatibel GAS lama)
+async function sha256Digests(text) {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(String(text));
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  const hex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+  let binary = '';
+  hashArray.forEach(b => { binary += String.fromCharCode(b); });
+  const base64 = btoa(binary);
+  return { hex, base64 };
+}
+
+async function sha256Hex(text) {
+  return (await sha256Digests(text)).hex;
+}
+
+function isSha256Hex(str) {
+  return /^[a-f0-9]{64}$/i.test(String(str || '').trim());
+}
+
+function isSha256Base64(str) {
+  return /^[A-Za-z0-9+/]{43}=$/.test(String(str || '').trim());
+}
+
+// Helper generator ID Nasabah sekuensial (NSB001, NSB002, dst.) sesuai GAS generateNextId()
+function generateNextNasabahId(existingIds) {
+  let maxNum = 0;
+  existingIds.forEach(id => {
+    const match = String(id || '').trim().match(/^NSB(\d+)$/i);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (num > maxNum) maxNum = num;
+    }
+  });
+  return 'NSB' + String(maxNum + 1).padStart(3, '0');
 }
 
 // ============================================================
-// 3. AMBIL DATA SELURUH TABEL SUPABASE
+// 3. AMBIL DATA SELURUH TABEL SUPABASE & RUMUS EKSAK GAS
 // ============================================================
+async function fetchAllRows(tableName, orderCol = 'id', ascending = true) {
+  let allData = [];
+  let from = 0;
+  const step = 1000;
+  while (true) {
+    const { data, error } = await sb
+      .from(tableName)
+      .select('*')
+      .order(orderCol, { ascending })
+      .range(from, from + step - 1);
+    if (error) throw new Error(`Tabel ${tableName}: ${error.message}`);
+    if (!data || data.length === 0) break;
+    allData = allData.concat(data);
+    if (data.length < step) break;
+    from += step;
+  }
+  return allData;
+}
+
 async function fetchAllTables() {
-  const [resNasabah, resTabungan, resJual, resPenarikan, resDenda] = await Promise.all([
-    sb.from('nasabah').select('*'),
-    sb.from('tabungan').select('*'),
-    sb.from('penjualan').select('*'),
-    sb.from('penarikan').select('*'),
-    sb.from('denda').select('*')
+  const [nasabah, tabungan, penjualan, penarikan, denda] = await Promise.all([
+    fetchAllRows('nasabah', 'id', true),
+    fetchAllRows('tabungan', 'id', true),
+    fetchAllRows('penjualan', 'id', true),
+    fetchAllRows('penarikan', 'id', true),
+    fetchAllRows('denda', 'id', true)
   ]);
 
-  if (resNasabah.error) throw new Error('Tabel nasabah: ' + resNasabah.error.message);
-  if (resTabungan.error) throw new Error('Tabel tabungan: ' + resTabungan.error.message);
-  if (resJual.error) throw new Error('Tabel penjualan: ' + resJual.error.message);
-  if (resPenarikan.error) throw new Error('Tabel penarikan: ' + resPenarikan.error.message);
-  if (resDenda.error) throw new Error('Tabel denda: ' + resDenda.error.message);
+  tabungan.forEach(t => { t.tgl = normDate(t.tgl); });
+  penjualan.forEach(p => {
+    p.tgl_jual = normDate(p.tgl_jual);
+    p.tgl_mulai = normDate(p.tgl_mulai);
+    p.tgl_selesai = normDate(p.tgl_selesai);
+  });
+  penarikan.forEach(p => { p.tanggal = normDate(p.tanggal); });
+  denda.forEach(d => {
+    d.tgl = normDate(d.tgl);
+    if (d.mulai) d.mulai = normDate(d.mulai);
+    if (d.sampai) d.sampai = normDate(d.sampai);
+  });
 
-  return {
-    nasabah: resNasabah.data || [],
-    tabungan: resTabungan.data || [],
-    penjualan: resJual.data || [],
-    penarikan: resPenarikan.data || [],
-    denda: resDenda.data || []
-  };
+  return { nasabah, tabungan, penjualan, penarikan, denda };
 }
 
+/**
+ * RUMUS EKSAK GAS (rebuildCacheTabungan & updateCacheCepat):
+ * 1. Cocokkan jenis (case-insensitive) DAN (tgl_jual === tgl ATAU tgl berada di [tgl_mulai, tgl_selesai]).
+ * 2. Hitung hargaPerKg = totalUang / beratInternal (tanpa pembulatan di tengah jalan).
+ * 3. Jika >1 nota penjualan cocok pada tanggal tersebut, ambil hargaPerKg TERBESAR (Math.max).
+ */
 function cariHargaPerKg(tglISO, jenis, penjualanList) {
-  const cocokPeriode = penjualanList.filter(p =>
-    String(p.jenis || '').toLowerCase() === String(jenis || '').toLowerCase() &&
-    p.tgl_mulai && p.tgl_selesai &&
-    tglISO >= p.tgl_mulai && tglISO <= p.tgl_selesai
-  );
-  if (cocokPeriode.length > 0) {
-    return parseFloat(cocokPeriode[cocokPeriode.length - 1].harga_per_kg) || 0;
+  const tgl = normDate(tglISO);
+  const jns = String(jenis || '').trim().toLowerCase();
+  if (!tgl || !jns) return 0;
+
+  let maxHarga = 0;
+  for (let i = 0; i < penjualanList.length; i++) {
+    const p = penjualanList[i];
+    if (String(p.jenis || '').trim().toLowerCase() !== jns) continue;
+
+    const cocokTanggal = (p.tgl_jual && p.tgl_jual === tgl);
+    const cocokPeriode = (p.tgl_mulai && p.tgl_selesai && tgl >= p.tgl_mulai && tgl <= p.tgl_selesai);
+    if (!cocokTanggal && !cocokPeriode) continue;
+
+    const bInt = parseFloat(p.berat_internal) || 0;
+    const bPeng = parseFloat(p.berat_pengepul) || 0;
+    const uang = parseFloat(p.uang) || 0;
+
+    let harga = 0;
+    if (bInt > 0 && uang > 0) {
+      harga = uang / bInt;
+    } else if (bPeng > 0 && uang > 0) {
+      harga = uang / bPeng;
+    } else {
+      harga = parseFloat(p.harga_per_kg) || 0;
+    }
+
+    if (harga > maxHarga) maxHarga = harga;
   }
-  const semuaJenis = penjualanList
-    .filter(p => String(p.jenis || '').toLowerCase() === String(jenis || '').toLowerCase())
-    .sort((a, b) => (b.tgl_jual || '').localeCompare(a.tgl_jual || ''));
-  return semuaJenis.length > 0 ? (parseFloat(semuaJenis[0].harga_per_kg) || 0) : 0;
+
+  return maxHarga;
+}
+
+function hitungNilaiSetoran(berat, tglISO, jenis, penjualanList) {
+  const b = parseFloat(berat) || 0;
+  const hargaPerKg = cariHargaPerKg(tglISO, jenis, penjualanList);
+  const nilaiDesimal = b * hargaPerKg;
+  const nilaiBulat = Math.round(nilaiDesimal);
+  return { hargaPerKg, nilaiDesimal, nilaiBulat };
+}
+
+/**
+ * SINKRONISASI PENJUALAN SESUAI PERIODE (selaras GAS sinkronisasiPenjualanSesuaiPeriode):
+ * Otomatis menghitung ulang berat_internal & harga_per_kg di tabel penjualan
+ * setiap kali setoran ditambah, diedit, dihapus, atau diimpor.
+ */
+async function sinkronisasiPenjualanSesuaiPeriode(tglList, jenisList) {
+  const cleanTgls = [...new Set((tglList || []).map(normDate).filter(Boolean))];
+  const cleanJenis = [...new Set((jenisList || []).map(j => String(j || '').trim().toLowerCase()).filter(Boolean))];
+  if (cleanTgls.length === 0 || cleanJenis.length === 0) return;
+
+  const [allPenjualan, allTabungan] = await Promise.all([
+    fetchAllRows('penjualan', 'id', true),
+    fetchAllRows('tabungan', 'id', true)
+  ]);
+
+  allTabungan.forEach(t => { t.tgl = normDate(t.tgl); });
+
+  for (const p of allPenjualan) {
+    const pJenis = String(p.jenis || '').trim().toLowerCase();
+    if (!cleanJenis.includes(pJenis)) continue;
+
+    const pJual = normDate(p.tgl_jual);
+    const pMulai = normDate(p.tgl_mulai);
+    const pSelesai = normDate(p.tgl_selesai);
+
+    const terdampak = cleanTgls.some(t =>
+      (pJual && t === pJual) ||
+      (pMulai && pSelesai && t >= pMulai && t <= pSelesai)
+    );
+    if (!terdampak) continue;
+
+    const totalBeratBaru = allTabungan
+      .filter(t => {
+        if (String(t.jenis || '').trim().toLowerCase() !== pJenis) return false;
+        if (pMulai && pSelesai) return t.tgl >= pMulai && t.tgl <= pSelesai;
+        return pJual && t.tgl === pJual;
+      })
+      .reduce((sum, t) => sum + (parseFloat(t.berat) || 0), 0);
+
+    const beratIntFixed = Math.round(totalBeratBaru * 100) / 100;
+    const uang = parseFloat(p.uang) || 0;
+    const bPeng = parseFloat(p.berat_pengepul) || 0;
+    const hargaPenyesuaian = beratIntFixed > 0
+      ? Math.round((uang / beratIntFixed) * 100) / 100
+      : (bPeng > 0 ? Math.round((uang / bPeng) * 100) / 100 : 0);
+
+    await sb.from('penjualan').update({
+      berat_internal: beratIntFixed,
+      harga_per_kg: hargaPenyesuaian
+    }).eq('id', p.id);
+  }
 }
 
 // ============================================================
-// 4. DASHBOARD PUBLIK (SUPABASE)
+// 4. DASHBOARD PUBLIK (RUMUS EKSAK GAS getLaporanPublik)
 // ============================================================
 async function loadDataPublik() {
   try {
-    const { nasabah, tabungan, penjualan, penarikan } = await fetchAllTables();
+    const { nasabah, tabungan, penjualan, penarikan, denda } = await fetchAllTables();
 
-    const nasabahAktif = nasabah.filter(n => (n.role || 'nasabah').toLowerCase() !== 'admin' && (n.status || 'Aktif') === 'Aktif');
+    const nasabahAktif = nasabah.filter(n =>
+      (n.role || 'nasabah').toLowerCase() !== 'admin' &&
+      (n.status || 'Aktif').toLowerCase() !== 'nonaktif'
+    );
     const mapNasabah = {};
     nasabah.forEach(n => { mapNasabah[n.id] = n; });
 
     let totalBerat = 0;
-    let totalNilaiKotor = 0;
+    let totalNilaiTabunganDesimal = 0;
+    const mapTabunganNasabah = {};
+    const mapPenarikanNasabah = {};
     const mapJenis = {};
     const mapBidang = {};
-    const mapBulan = {};
     const mapKonsistensi = {};
 
     tabungan.forEach(t => {
       const berat = parseFloat(t.berat) || 0;
-      const harga = cariHargaPerKg(t.tgl, t.jenis, penjualan);
-      const nilai = berat * harga;
+      const { nilaiDesimal } = hitungNilaiSetoran(berat, t.tgl, t.jenis, penjualan);
       const infoN = mapNasabah[t.id_nasabah] || { nama: t.nama || t.id_nasabah, bidang: t.bidang || 'Lainnya' };
       const bidang = infoN.bidang || 'Lainnya';
 
       totalBerat += berat;
-      totalNilaiKotor += nilai;
-
-      if (!mapJenis[t.jenis]) mapJenis[t.jenis] = { jenis: t.jenis, berat: 0, nilai: 0 };
-      mapJenis[t.jenis].berat += berat;
-      mapJenis[t.jenis].nilai += nilai;
-
-      if (!mapBidang[bidang]) mapBidang[bidang] = { bidang, jumlahTransaksi: 0, berat: 0, nilai: 0 };
-      mapBidang[bidang].jumlahTransaksi += 1;
-      mapBidang[bidang].berat += berat;
-      mapBidang[bidang].nilai += nilai;
-
-      if (t.tgl && t.tgl.length >= 7) {
-        const ym = t.tgl.substring(0, 7);
-        mapBulan[ym] = (mapBulan[ym] || 0) + nilai;
-      }
+      totalNilaiTabunganDesimal += nilaiDesimal;
 
       if (t.id_nasabah) {
+        mapTabunganNasabah[t.id_nasabah] = (mapTabunganNasabah[t.id_nasabah] || 0) + nilaiDesimal;
+
         if (!mapKonsistensi[t.id_nasabah]) {
           mapKonsistensi[t.id_nasabah] = { nama: infoN.nama, bidang, hariSet: new Set(), totalBerat: 0 };
         }
         mapKonsistensi[t.id_nasabah].hariSet.add(t.tgl);
         mapKonsistensi[t.id_nasabah].totalBerat += berat;
       }
+
+      if (!mapJenis[t.jenis]) mapJenis[t.jenis] = { jenis: t.jenis, berat: 0, nilai: 0 };
+      mapJenis[t.jenis].berat += berat;
+      mapJenis[t.jenis].nilai += nilaiDesimal;
+
+      if (!mapBidang[bidang]) mapBidang[bidang] = { bidang, jumlahTransaksi: 0, berat: 0, nilai: 0 };
+      mapBidang[bidang].jumlahTransaksi += 1;
+      mapBidang[bidang].berat += berat;
+      mapBidang[bidang].nilai += nilaiDesimal;
     });
 
-    const totalTarik = penarikan.reduce((acc, p) => acc + (parseFloat(p.jumlah) || 0), 0);
-    const totalSaldo = Math.max(0, totalNilaiKotor - totalTarik);
+    penarikan.forEach(p => {
+      if (p.id_nasabah) {
+        mapPenarikanNasabah[p.id_nasabah] = (mapPenarikanNasabah[p.id_nasabah] || 0) + (parseFloat(p.jumlah) || 0);
+      }
+    });
+
+    // Rumus GAS rebuildCacheSaldo: Saldo = Math.round(SUM(nilaiDesimal)) - Math.round(SUM(penarikan)) per nasabah aktif
+    let totalSaldo = 0;
+    nasabahAktif.forEach(n => {
+      const masukBulat = Math.round(mapTabunganNasabah[n.id] || 0);
+      const keluarBulat = Math.round(mapPenarikanNasabah[n.id] || 0);
+      totalSaldo += (masukBulat - keluarBulat);
+    });
+
+    // Rumus GAS getLaporanPublik: totalNilai = Math.round(SUM(nilaiDesimal) + SUM(kreditDenda))
+    const totalKreditDenda = denda.reduce((acc, d) => acc + (parseFloat(d.kredit) || 0), 0);
+    const totalNilai = Math.round(totalNilaiTabunganDesimal + totalKreditDenda);
+
+    // Rumus GAS getLaporanPublik: tren12Bulan diambil dari tabel Penjualan (SUM(uang) per YYYY-MM)
+    const mapBulanJual = {};
+    penjualan.forEach(p => {
+      if (p.tgl_jual && p.tgl_jual.length >= 7) {
+        const ym = p.tgl_jual.substring(0, 7);
+        mapBulanJual[ym] = (mapBulanJual[ym] || 0) + (parseFloat(p.uang) || 0);
+      }
+    });
 
     const namaBulanShort = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-    const tren12Bulan = Object.keys(mapBulan).sort().slice(-12).map(ym => {
+    const tren12Bulan = Object.keys(mapBulanJual).sort().slice(-12).map(ym => {
       const [y, m] = ym.split('-');
-      return { label: `${namaBulanShort[parseInt(m, 10) - 1]} ${y}`, nilai: Math.round(mapBulan[ym]) };
+      return { label: `${namaBulanShort[parseInt(m, 10) - 1]} ${y}`, nilai: Math.round(mapBulanJual[ym]) };
     });
 
     const rekapJenis = Object.values(mapJenis).sort((a, b) => b.berat - a.berat);
@@ -1784,8 +2003,8 @@ async function loadDataPublik() {
       kpi: {
         totalNasabah: nasabahAktif.length,
         totalSaldo: Math.round(totalSaldo),
-        totalBerat: Number(totalBerat.toFixed(2)),
-        totalNilai: Math.round(totalNilaiKotor)
+        totalBerat: Math.round(totalBerat * 100) / 100,
+        totalNilai
       },
       tren12Bulan,
       rekapJenis,
@@ -1812,6 +2031,7 @@ function onDataPublikLoaded(res) {
 
   const tgl = new Date(res.generatedAt);
   document.getElementById('lastUpdate').textContent = tgl.toLocaleString('id-ID', {
+    timeZone: 'Asia/Jakarta',
     day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit'
   }) + ' WIB';
 
@@ -1951,7 +2171,7 @@ function onPublikError(err) {
 }
 
 // ============================================================
-// 5. AUTH & SESSION (SUPABASE)
+// 5. AUTH & SESSION (KOMPATIBEL SHA-256 HEX, BASE64 GAS & PLAIN)
 // ============================================================
 function bukaLogin() {
   document.getElementById('loginSection').classList.remove('hidden');
@@ -1973,14 +2193,44 @@ async function auth() {
 
   try {
     const { data, error } = await sb.from('nasabah').select('*').eq('username', u).maybeSingle();
+    if (error) throw new Error(error.message);
+
+    if (!data) {
+      btn.disabled = false;
+      btn.innerHTML = 'Masuk Sistem <i class="fas fa-sign-in-alt ms-2"></i>';
+      return Swal.fire('Gagal Login', 'Username tidak ditemukan.', 'error');
+    }
+
+    const storedPass = String(data.password || '').trim();
+    const { hex: hashedHex, base64: hashedBase64 } = await sha256Digests(p);
+    let isPasswordValid = false;
+
+    if (isSha256Hex(storedPass)) {
+      isPasswordValid = (storedPass.toLowerCase() === hashedHex);
+    } else if (isSha256Base64(storedPass)) {
+      // Kompatibilitas hash SHA-256 Base64 dari GAS lama -> otomatis upgrade ke Hex
+      isPasswordValid = (storedPass === hashedBase64);
+      if (isPasswordValid) {
+        await sb.from('nasabah').update({ password: hashedHex }).eq('id', data.id);
+      }
+    } else {
+      // Fallback jika akun seed masih plain-text -> otomatis upgrade ke SHA-256 Hex
+      isPasswordValid = (storedPass === p);
+      if (isPasswordValid) {
+        await sb.from('nasabah').update({ password: hashedHex }).eq('id', data.id);
+      }
+    }
+
     btn.disabled = false;
     btn.innerHTML = 'Masuk Sistem <i class="fas fa-sign-in-alt ms-2"></i>';
 
-    if (error) throw new Error(error.message);
-    if (!data) return Swal.fire('Gagal Login', 'Username tidak ditemukan.', 'error');
-    if (String(data.password) !== String(p)) {
+    if (!isPasswordValid) {
       document.getElementById('passInput').value = '';
       return Swal.fire('Gagal Login', 'Password salah.', 'error');
+    }
+
+    if ((data.role || 'nasabah').toLowerCase() !== 'admin' && (data.status || 'Aktif').toLowerCase() === 'nonaktif') {
+      return Swal.fire('Akun Nonaktif', 'Akun Anda sedang dinonaktifkan. Hubungi pengurus Bank Sampah.', 'warning');
     }
 
     const res = {
@@ -2078,7 +2328,7 @@ function showPage(pageId) {
 
   if (pageId === 'dash') loadLaporanRealtime();
   if (pageId === 'bank') {
-    document.getElementById('bankTgl').value = new Date().toISOString().split('T')[0];
+    document.getElementById('bankTgl').value = todayWIB();
     loadRiwayatSetoran();
   }
   if (pageId === 'jual' || pageId === 'jualNasabah') loadLaporanJual();
@@ -2151,15 +2401,17 @@ async function loadLaporanRealtime() {
     const mapNasabah = {};
     nasabah.forEach(n => { mapNasabah[n.id] = n; });
 
-    let tgl = elTgl.value;
+    let tgl = normDate(elTgl.value);
     if (!tgl) {
       const sortedTgl = tabungan.map(t => t.tgl).filter(Boolean).sort();
-      tgl = sortedTgl.length > 0 ? sortedTgl[sortedTgl.length - 1] : new Date().toISOString().split('T')[0];
+      tgl = sortedTgl.length > 0 ? sortedTgl[sortedTgl.length - 1] : todayWIB();
       elTgl.value = tgl;
     }
 
     const tglIndo = isoToIndo(tgl);
-    judul.innerText = currentMode === 'harian' ? `LAPORAN HARIAN - ${tglIndo}` : (currentMode === 'bulanan' ? `LAPORAN BULANAN (${tgl.substring(0, 7)})` : `LAPORAN TAHUNAN (${tgl.substring(0, 4)})`);
+    judul.innerText = currentMode === 'harian'
+      ? `LAPORAN HARIAN - ${tglIndo}`
+      : (currentMode === 'bulanan' ? `LAPORAN BULANAN (${tgl.substring(0, 7)})` : `LAPORAN TAHUNAN (${tgl.substring(0, 4)})`);
 
     if (currentMode === 'harian') {
       const filtered = tabungan.filter(t => t.tgl === tgl);
@@ -2208,6 +2460,7 @@ async function loadLaporanRealtime() {
       tampilkanRekapJenis(finalData, listJenis, hargaPerKg);
 
     } else if (currentMode === 'bulanan') {
+      // Selaras GAS getLaporanBulanan: kolom menggunakan daftar tanggal aktual (dd/MM/yyyy) di bulan tersebut
       const ym = tgl.substring(0, 7);
       const filtered = tabungan.filter(t => (t.tgl || '').startsWith(ym));
       if (filtered.length === 0) {
@@ -2216,47 +2469,50 @@ async function loadLaporanRealtime() {
         return;
       }
 
-      const listMinggu = ['Minggu 1', 'Minggu 2', 'Minggu 3', 'Minggu 4', 'Minggu 5'];
+      const sortedIsoDates = [...new Set(filtered.map(t => t.tgl).filter(Boolean))].sort();
+      const listTglIndo = sortedIsoDates.map(isoToIndo);
       const mapUser = {};
       const mapBidang = {};
 
       filtered.forEach(t => {
-        const day = parseInt(t.tgl.split('-')[2], 10);
-        const mLabel = `Minggu ${Math.min(5, Math.ceil(day / 7))}`;
-        const nilai = (parseFloat(t.berat) || 0) * cariHargaPerKg(t.tgl, t.jenis, penjualan);
+        const tglKey = isoToIndo(t.tgl);
+        const { nilaiDesimal } = hitungNilaiSetoran(t.berat, t.tgl, t.jenis, penjualan);
         const info = mapNasabah[t.id_nasabah] || { nama: t.nama || t.id_nasabah, bidang: t.bidang || '-' };
 
         if (!mapUser[t.id_nasabah]) mapUser[t.id_nasabah] = { nama: info.nama, bidang: info.bidang, transaksi: {}, total: 0 };
-        mapUser[t.id_nasabah].transaksi[mLabel] = (mapUser[t.id_nasabah].transaksi[mLabel] || 0) + nilai;
-        mapUser[t.id_nasabah].total += nilai;
+        mapUser[t.id_nasabah].transaksi[tglKey] = (mapUser[t.id_nasabah].transaksi[tglKey] || 0) + nilaiDesimal;
+        mapUser[t.id_nasabah].total += nilaiDesimal;
 
         if (!mapBidang[info.bidang]) mapBidang[info.bidang] = { bidang: info.bidang, transaksi: {} };
-        mapBidang[info.bidang].transaksi[mLabel] = (mapBidang[info.bidang].transaksi[mLabel] || 0) + nilai;
+        mapBidang[info.bidang].transaksi[tglKey] = (mapBidang[info.bidang].transaksi[tglKey] || 0) + nilaiDesimal;
       });
 
       const finalData = Object.values(mapUser).sort((a, b) => a.bidang.localeCompare(b.bidang) || a.nama.localeCompare(b.nama));
       dataLaporanTerakhir = finalData;
 
-      thead.innerHTML = `<tr><th>Nama Nasabah</th><th>Bidang</th>` + listMinggu.map(m => `<th class="text-center">${m}</th>`).join('') + `<th class="text-end text-warning">Total</th></tr>`;
-      const grandM = [0, 0, 0, 0, 0];
+      thead.innerHTML = `<tr><th>Nama Nasabah</th><th>Bidang</th>` +
+        listTglIndo.map(tLabel => `<th class="text-center">${tLabel}</th>`).join('') +
+        `<th class="text-end text-warning">Total</th></tr>`;
+      const grandPerTgl = new Array(listTglIndo.length).fill(0);
       let grandAll = 0;
 
       tbody.innerHTML = finalData.map(r => {
         grandAll += r.total;
-        const cols = listMinggu.map((m, idx) => {
-          const val = r.transaksi[m] || 0;
-          grandM[idx] += val;
+        const cols = listTglIndo.map((tLabel, idx) => {
+          const val = r.transaksi[tLabel] || 0;
+          grandPerTgl[idx] += val;
           return `<td class="text-center">${val > 0 ? fmtRp(val) : '-'}</td>`;
         }).join('');
         return `<tr><td class="fw-bold">${r.nama}</td><td class="small text-muted">${r.bidang}</td>${cols}<td class="text-end fw-bold text-success">${fmtRp(r.total)}</td></tr>`;
       }).join('');
 
       tfoot.innerHTML = `<tr class="table-dark"><td colspan="2" class="text-center">TOTAL</td>` +
-        grandM.map(v => `<td class="text-center">${fmtRp(v)}</td>`).join('') +
+        grandPerTgl.map(v => `<td class="text-center">${fmtRp(v)}</td>`).join('') +
         `<td class="text-end text-warning">${fmtRp(grandAll)}</td></tr>`;
 
       containerBidang.classList.remove('hidden');
-      renderTambahanBulanan({ dataBidang: Object.values(mapBidang) }, listMinggu, listMinggu);
+      const sortedBidang = Object.values(mapBidang).sort((a, b) => a.bidang.localeCompare(b.bidang));
+      renderTambahanBulanan({ dataBidang: sortedBidang }, listTglIndo, listTglIndo);
 
     } else if (currentMode === 'tahunan') {
       const tahun = tgl.substring(0, 4);
@@ -2271,10 +2527,10 @@ async function loadLaporanRealtime() {
       filtered.forEach(t => {
         const info = mapNasabah[t.id_nasabah] || { nama: t.nama || t.id_nasabah, bidang: t.bidang || '-' };
         const b = parseFloat(t.berat) || 0;
-        const u = b * cariHargaPerKg(t.tgl, t.jenis, penjualan);
+        const { nilaiDesimal } = hitungNilaiSetoran(b, t.tgl, t.jenis, penjualan);
         if (!mapUser[t.id_nasabah]) mapUser[t.id_nasabah] = { tahun, nasabah: info.nama, bidang: info.bidang, berat: 0, uang: 0 };
         mapUser[t.id_nasabah].berat += b;
-        mapUser[t.id_nasabah].uang += u;
+        mapUser[t.id_nasabah].uang += nilaiDesimal;
       });
 
       const finalData = Object.values(mapUser).sort((a, b) => b.uang - a.uang);
@@ -2323,7 +2579,13 @@ function renderTambahanBulanan(res, labelGrafik, listTgl) {
   document.getElementById('bodyBidang').innerHTML = (res.dataBidang || []).map((b, idx) => {
     let bTotal = 0;
     const dataPoin = listTgl.map(k => { const v = b.transaksi[k] || 0; bTotal += v; return v; });
-    datasets.push({ label: b.bidang, data: dataPoin, backgroundColor: warna[idx % warna.length] + '88', borderColor: warna[idx % warna.length], borderWidth: 1 });
+    datasets.push({
+      label: b.bidang,
+      data: dataPoin.map(v => Math.round(v)),
+      backgroundColor: warna[idx % warna.length] + '88',
+      borderColor: warna[idx % warna.length],
+      borderWidth: 1
+    });
     return `<tr><td class="fw-bold">${b.bidang}</td>` + dataPoin.map(v => `<td>${fmtRp(v)}</td>`).join('') + `<td class="fw-bold text-primary">${fmtRp(bTotal)}</td></tr>`;
   }).join('');
 
@@ -2405,14 +2667,14 @@ function exportNasabahCSV() {
   if (!dataNasabahLengkap || dataNasabahLengkap.length === 0) return Swal.fire('Info', 'Data nasabah kosong.', 'info');
   const rows = [['ID', 'Username', 'Nama Lengkap', 'Bidang', 'Status']];
   dataNasabahLengkap.forEach(n => rows.push([n.id, n.username, n.nama, n.bidang, n.status || 'Aktif']));
-  unduhFileCSV(`Data_Nasabah_SakuHijau_${new Date().toISOString().slice(0, 10)}.csv`, rows);
+  unduhFileCSV(`Data_Nasabah_SakuHijau_${todayWIB()}.csv`, rows);
 }
 
 function exportSetoranCSV() {
   if (!cacheSemuaSetoran || cacheSemuaSetoran.length === 0) return Swal.fire('Info', 'Data setoran kosong.', 'info');
   const rows = [['Tanggal (YYYY-MM-DD)', 'ID Nasabah', 'Nama Nasabah', 'Bidang', 'Jenis Sampah', 'Berat (Kg)']];
   cacheSemuaSetoran.forEach(s => rows.push([s.tgl, s.id_nasabah, s.nama, s.bidang, s.jenis, s.berat]));
-  unduhFileCSV(`Riwayat_Setoran_SakuHijau_${new Date().toISOString().slice(0, 10)}.csv`, rows);
+  unduhFileCSV(`Riwayat_Setoran_SakuHijau_${todayWIB()}.csv`, rows);
 }
 
 function downloadContohCSV(tipe) {
@@ -2438,11 +2700,12 @@ function bukaModalImportCSV(tipe) {
   document.getElementById('fileInputCSV').value = '';
   document.getElementById('previewCSVWrapper').classList.add('hidden');
   document.getElementById('btnProsesImportCSV').disabled = true;
+  parsedCSVHeaders = [];
   parsedCSVRows = [];
 
   if (tipe === 'nasabah') {
     document.getElementById('judulModalCSV').innerHTML = '<i class="bi bi-people me-2"></i>Import Data Nasabah (CSV)';
-    document.getElementById('deskripsiFormatCSV').innerHTML = 'Gunakan pemisah koma (<code>,</code>) atau titik koma (<code>;</code>) dengan urutan 5 kolom berikut:';
+    document.getElementById('deskripsiFormatCSV').innerHTML = 'Gunakan pemisah koma (<code>,</code>) atau titik koma (<code>;</code>) dengan urutan 5 kolom (<code>username,password,nama,bidang,status</code>) atau 6 kolom jika menyertakan <code>id</code> di awal:';
     document.getElementById('contohIsiCSV').textContent =
 `username,password,nama,bidang,status
 budi.santoso,123456,Budi Santoso,Sekretariat,Aktif
@@ -2488,10 +2751,10 @@ function previewFileCSV() {
     if (lines.length < 2) return Swal.fire('Format Salah', 'File CSV minimal berisi 1 baris header dan 1 baris data.', 'warning');
 
     const delimiter = lines[0].includes(';') ? ';' : ',';
-    const headers = parseCSVLine(lines[0], delimiter);
+    parsedCSVHeaders = parseCSVLine(lines[0], delimiter);
     parsedCSVRows = lines.slice(1).map(l => parseCSVLine(l, delimiter));
 
-    document.getElementById('theadPreviewCSV').innerHTML = '<tr>' + headers.map(h => `<th>${h}</th>`).join('') + '</tr>';
+    document.getElementById('theadPreviewCSV').innerHTML = '<tr>' + parsedCSVHeaders.map(h => `<th>${h}</th>`).join('') + '</tr>';
     document.getElementById('tbodyPreviewCSV').innerHTML = parsedCSVRows.slice(0, 10).map(r =>
       '<tr>' + r.map(c => `<td>${c}</td>`).join('') + '</tr>'
     ).join('');
@@ -2509,19 +2772,76 @@ async function prosesImportCSV() {
   Swal.fire({ title: 'Mengimpor ke Supabase...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
   try {
     if (tipe === 'nasabah') {
-      const records = [];
-      parsedCSVRows.forEach((r, idx) => {
-        if (!r[0] || !r[2]) return;
-        records.push({
-          id: 'NSB' + String(Date.now() + idx).slice(-5),
-          username: r[0],
-          password: r[1] || '123456',
-          nama: r[2],
-          bidang: r[3] || 'Umum',
-          role: 'nasabah',
-          status: r[4] || 'Aktif'
-        });
+      const existingNasabah = await fetchAllRows('nasabah', 'id', true);
+      const mapByUsername = {};
+      const allIds = [];
+      existingNasabah.forEach(n => {
+        if (n.username) mapByUsername[String(n.username).trim().toLowerCase()] = n;
+        if (n.id) allIds.push(n.id);
       });
+
+      const firstHeader = String(parsedCSVHeaders[0] || '').trim().toLowerCase();
+      const hasExplicitIdCol = (firstHeader === 'id' || firstHeader === 'id_nasabah');
+
+      const records = [];
+      for (const r of parsedCSVRows) {
+        let explicitId = '';
+        let username = '';
+        let rawPass = '';
+        let nama = '';
+        let bidang = 'Umum';
+        let status = 'Aktif';
+
+        if (hasExplicitIdCol) {
+          explicitId = String(r[0] || '').trim();
+          username = String(r[1] || '').trim();
+          if (r.length >= 6) {
+            rawPass = String(r[2] || '').trim();
+            nama = String(r[3] || '').trim();
+            bidang = String(r[4] || '').trim() || 'Umum';
+            status = String(r[5] || '').trim() || 'Aktif';
+          } else {
+            nama = String(r[2] || '').trim();
+            bidang = String(r[3] || '').trim() || 'Umum';
+            status = String(r[4] || '').trim() || 'Aktif';
+          }
+        } else {
+          username = String(r[0] || '').trim();
+          rawPass = String(r[1] || '').trim();
+          nama = String(r[2] || '').trim();
+          bidang = String(r[3] || '').trim() || 'Umum';
+          status = String(r[4] || '').trim() || 'Aktif';
+        }
+
+        if (!username || !nama) continue;
+
+        const existingUser = mapByUsername[username.toLowerCase()];
+        let finalId = explicitId || (existingUser ? existingUser.id : '');
+        if (!finalId) {
+          finalId = generateNextNasabahId(allIds);
+          allIds.push(finalId);
+        }
+
+        let finalPassword = '';
+        if (rawPass) {
+          finalPassword = isSha256Hex(rawPass) ? rawPass.toLowerCase() : (isSha256Base64(rawPass) ? rawPass : await sha256Hex(rawPass));
+        } else if (existingUser && existingUser.password) {
+          finalPassword = existingUser.password;
+        } else {
+          finalPassword = await sha256Hex('123456');
+        }
+
+        records.push({
+          id: finalId,
+          username,
+          password: finalPassword,
+          nama,
+          bidang,
+          role: existingUser?.role || 'nasabah',
+          status
+        });
+      }
+
       const { error } = await sb.from('nasabah').upsert(records, { onConflict: 'username' });
       if (error) throw new Error(error.message);
 
@@ -2530,29 +2850,59 @@ async function prosesImportCSV() {
       loadListNasabah();
       refreshDropdowns();
     } else {
+      const [allNasabah, existingTabungan] = await Promise.all([
+        fetchAllRows('nasabah', 'id', true),
+        fetchAllRows('tabungan', 'id', true)
+      ]);
       const mapN = {};
-      dataNasabahLengkap.forEach(n => { mapN[n.id] = n; });
+      allNasabah.forEach(n => { mapN[n.id] = n; });
+      const existingKeys = new Set(
+        existingTabungan.map(t => `${normDate(t.tgl)}|${String(t.id_nasabah || '').trim()}|${String(t.jenis || '').trim().toLowerCase()}`)
+      );
+
       const records = [];
+      let dilewati = 0;
       parsedCSVRows.forEach(r => {
         if (!r[0] || !r[1] || !r[2]) return;
-        const tglISO = r[0].includes('/') ? indoToIso(r[0]) : r[0];
-        const info = mapN[r[1]] || { nama: r[1], bidang: '-' };
+        const tglISO = normDate(r[0]);
+        const idNasabah = String(r[1]).trim();
+        const jenis = String(r[2]).trim();
+        const info = mapN[idNasabah] || { nama: idNasabah, bidang: '-' };
         const berat = parseFloat(String(r[3]).replace(',', '.')) || 0;
-        if (berat <= 0) return;
+        if (!tglISO || berat <= 0) return;
+
+        const key = `${tglISO}|${idNasabah}|${jenis.toLowerCase()}`;
+        if (existingKeys.has(key)) {
+          dilewati++;
+          return;
+        }
+        existingKeys.add(key);
+
         records.push({
           tgl: tglISO,
-          id_nasabah: r[1],
+          id_nasabah: idNasabah,
           nama: info.nama,
           bidang: info.bidang,
-          jenis: r[2],
+          jenis,
           berat
         });
       });
-      const { error } = await sb.from('tabungan').insert(records);
-      if (error) throw new Error(error.message);
+
+      if (records.length > 0) {
+        const { error } = await sb.from('tabungan').insert(records);
+        if (error) throw new Error(error.message);
+        await sinkronisasiPenjualanSesuaiPeriode(
+          records.map(r => r.tgl),
+          records.map(r => r.jenis)
+        );
+      }
 
       bootstrap.Modal.getInstance(document.getElementById('modalImportCSV')).hide();
-      Swal.fire('Berhasil!', `${records.length} setoran berhasil diimpor ke Supabase.`, 'success');
+      Swal.fire(
+        'Berhasil!',
+        `${records.length} setoran berhasil diimpor ke Supabase.${dilewati > 0 ? ` (${dilewati} baris duplikat dilewati)` : ''}`,
+        'success'
+      );
       loadRiwayatSetoran();
     }
   } catch (err) {
@@ -2561,7 +2911,7 @@ async function prosesImportCSV() {
 }
 
 // ============================================================
-// 9. BANK SAMPAH (SETORAN CRUD SUPABASE)
+// 9. BANK SAMPAH (SETORAN CRUD + AUTO-SYNC PENJUALAN)
 // ============================================================
 async function loadRiwayatSetoran() {
   const tbody = document.getElementById('bodyTabelBank');
@@ -2569,9 +2919,10 @@ async function loadRiwayatSetoran() {
   tbody.innerHTML = '<tr><td colspan="5" class="text-center py-4">Memuat riwayat dari Supabase...</td></tr>';
 
   try {
-    const { data, error } = await sb.from('tabungan').select('*').order('tgl', { ascending: false }).order('id', { ascending: false });
-    if (error) throw new Error(error.message);
-    cacheSemuaSetoran = data || [];
+    const data = await fetchAllRows('tabungan', 'id', false);
+    data.forEach(r => { r.tgl = normDate(r.tgl); });
+    data.sort((a, b) => (b.tgl || '').localeCompare(a.tgl || '') || (Number(b.id) - Number(a.id)));
+    cacheSemuaSetoran = data;
 
     if (cacheSemuaSetoran.length === 0) {
       tbody.innerHTML = '<tr><td colspan="5" class="text-center py-4 text-muted">Belum ada data setoran.</td></tr>';
@@ -2591,7 +2942,7 @@ async function loadRiwayatSetoran() {
 
 function jalankanFilterSetoran() {
   const tbody = document.getElementById('bodyTabelBank');
-  const tglCari = document.getElementById('cariTglSetoran').value;
+  const tglCari = normDate(document.getElementById('cariTglSetoran').value);
   const jenisCari = document.getElementById('cariJenisSetoran').value.toLowerCase();
   const ringkasanDiv = document.getElementById('ringkasanFilter');
 
@@ -2613,7 +2964,8 @@ function jalankanFilterSetoran() {
   tbody.innerHTML = filtered.map(r => {
     const b = parseFloat(r.berat) || 0;
     totalBerat += b;
-    const namaAman = (r.nama || '').replace(/'/g, "\\'");
+    const namaAman = String(r.nama || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const jenisAman = String(r.jenis || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     return `<tr>
       <td>${isoToIndo(r.tgl)}</td>
       <td><strong>${r.nama}</strong><br><small class="text-muted">${r.id_nasabah} | ${r.bidang || '-'}</small></td>
@@ -2621,7 +2973,7 @@ function jalankanFilterSetoran() {
       <td class="fw-bold">${b.toFixed(2)} Kg</td>
       <td class="text-center">
         <div class="btn-group btn-group-sm">
-          <button class="btn btn-warning" onclick="editDataBank('${r.id}', '${r.tgl}', '${r.id_nasabah}', '${r.jenis}', '${b}')"><i class="bi bi-pencil-square"></i></button>
+          <button class="btn btn-warning" onclick="editDataBank('${r.id}', '${r.tgl}', '${r.id_nasabah}', '${jenisAman}', '${b}')"><i class="bi bi-pencil-square"></i></button>
           <button class="btn btn-danger" onclick="hapusDataBank('${r.id}', '${namaAman}')"><i class="bi bi-trash"></i></button>
         </div>
       </td>
@@ -2646,21 +2998,29 @@ function updateBidangOtomatis(selectedId) {
 
 async function submitTabungan() {
   const rowId = document.getElementById('editRowBank').value;
-  const tgl = document.getElementById('bankTgl').value;
+  const tgl = normDate(document.getElementById('bankTgl').value);
   const idNasabah = $('#bankNasabah').val();
-  const jenis = $('#bankJenis').val();
+  const jenis = String($('#bankJenis').val() || '').trim();
   const berat = parseFloat(document.getElementById('bankBerat').value);
 
   if (!tgl || !idNasabah || !jenis || isNaN(berat) || berat <= 0) {
     return Swal.fire('Perhatian', 'Semua kolom wajib diisi dengan benar!', 'warning');
   }
 
-  const isDuplicate = cacheSemuaSetoran.some(r => String(r.id) !== String(rowId) && r.tgl === tgl && r.id_nasabah === idNasabah && r.jenis === jenis);
+  // Validasi anti-dobel GAS: kombinasi (tanggal, id_nasabah, lower(jenis))
+  const isDuplicate = cacheSemuaSetoran.some(r =>
+    String(r.id) !== String(rowId) &&
+    r.tgl === tgl &&
+    r.id_nasabah === idNasabah &&
+    String(r.jenis || '').trim().toLowerCase() === jenis.toLowerCase()
+  );
   if (isDuplicate) {
     return Swal.fire('Data Dobel!', 'Nasabah ini sudah memiliki setoran jenis tersebut pada tanggal yang sama.', 'error');
   }
 
   const infoN = dataNasabahLengkap.find(n => n.id === idNasabah) || { nama: idNasabah, bidang: '-' };
+  const oldRow = rowId ? cacheSemuaSetoran.find(r => String(r.id) === String(rowId)) : null;
+
   Swal.fire({ title: 'Menyimpan...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
   try {
@@ -2672,6 +3032,12 @@ async function submitTabungan() {
       const { error } = await sb.from('tabungan').insert([payload]);
       if (error) throw new Error(error.message);
     }
+
+    // Sinkronisasi berat_internal & harga_per_kg pada tabel penjualan yang terdampak
+    const syncTgls = oldRow ? [oldRow.tgl, tgl] : [tgl];
+    const syncJenis = oldRow ? [oldRow.jenis, jenis] : [jenis];
+    await sinkronisasiPenjualanSesuaiPeriode(syncTgls, syncJenis);
+
     Swal.fire({ icon: 'success', title: 'Tersimpan', timer: 1400, showConfirmButton: false });
     resetFormBank();
     loadRiwayatSetoran();
@@ -2682,7 +3048,7 @@ async function submitTabungan() {
 
 function editDataBank(rowId, tgl, idNasabah, jenis, berat) {
   document.getElementById('editRowBank').value = rowId;
-  document.getElementById('bankTgl').value = tgl;
+  document.getElementById('bankTgl').value = normDate(tgl);
   document.getElementById('bankBerat').value = berat;
   $('#bankNasabah').val(idNasabah).trigger('change');
   $('#bankJenis').val(jenis).trigger('change');
@@ -2697,7 +3063,7 @@ function editDataBank(rowId, tgl, idNasabah, jenis, berat) {
 
 function resetFormBank() {
   document.getElementById('editRowBank').value = '';
-  document.getElementById('bankTgl').value = new Date().toISOString().split('T')[0];
+  document.getElementById('bankTgl').value = todayWIB();
   document.getElementById('bankBerat').value = '';
   $('#bankNasabah').val(null).trigger('change');
   $('#bankJenis').val(null).trigger('change');
@@ -2709,12 +3075,16 @@ function resetFormBank() {
 }
 
 function hapusDataBank(rowId, nama) {
+  const targetRow = cacheSemuaSetoran.find(r => String(r.id) === String(rowId));
   Swal.fire({
     title: 'Hapus Setoran?', text: `Hapus data milik ${nama}?`, icon: 'warning',
     showCancelButton: true, confirmButtonColor: '#d33', confirmButtonText: 'Ya, Hapus'
   }).then(async r => {
     if (!r.isConfirmed) return;
     await sb.from('tabungan').delete().eq('id', rowId);
+    if (targetRow) {
+      await sinkronisasiPenjualanSesuaiPeriode([targetRow.tgl], [targetRow.jenis]);
+    }
     Swal.fire({ icon: 'success', title: 'Terhapus', timer: 1200, showConfirmButton: false });
     loadRiwayatSetoran();
   });
@@ -2724,21 +3094,28 @@ function hapusDataBank(rowId, nama) {
 // 10. PENJUALAN & NOTA GLOBAL (SUPABASE)
 // ============================================================
 async function updateEstimasiBerat() {
-  const tglMulai = document.getElementById('jualTglMulai').value;
-  const tglSelesai = document.getElementById('jualTglSelesai').value;
+  const tglMulai = normDate(document.getElementById('jualTglMulai').value);
+  const tglSelesai = normDate(document.getElementById('jualTglSelesai').value);
   const jenis = document.getElementById('jualJenis').value;
   const inputBerat = document.getElementById('jualBeratInternal');
 
   if (!tglMulai || !tglSelesai || !jenis) return;
   inputBerat.placeholder = 'Menghitung...';
-  const { data } = await sb.from('tabungan').select('berat').eq('jenis', jenis).gte('tgl', tglMulai).lte('tgl', tglSelesai);
-  const total = (data || []).reduce((s, r) => s + (parseFloat(r.berat) || 0), 0);
+
+  const allTabungan = await fetchAllRows('tabungan', 'id', true);
+  const total = allTabungan
+    .filter(r => {
+      const t = normDate(r.tgl);
+      return String(r.jenis || '').trim().toLowerCase() === String(jenis).trim().toLowerCase() &&
+             t >= tglMulai && t <= tglSelesai;
+    })
+    .reduce((s, r) => s + (parseFloat(r.berat) || 0), 0);
   inputBerat.value = total.toFixed(2);
 }
 
 async function submitJual() {
-  const tglMulai = document.getElementById('jualTglMulai').value;
-  const tglSelesai = document.getElementById('jualTglSelesai').value;
+  const tglMulai = normDate(document.getElementById('jualTglMulai').value);
+  const tglSelesai = normDate(document.getElementById('jualTglSelesai').value);
   const jenis = document.getElementById('jualJenis').value;
   const beratInternal = parseFloat(document.getElementById('jualBeratInternal').value) || 0;
   const beratPengepul = parseFloat(document.getElementById('jualBeratPengepul').value) || 0;
@@ -2748,7 +3125,9 @@ async function submitJual() {
     return Swal.fire('Perhatian', 'Lengkapi semua data penjualan!', 'warning');
   }
 
-  const hargaPerKg = beratInternal > 0 ? (uang / beratInternal) : (uang / beratPengepul);
+  const rawHargaPerKg = beratInternal > 0 ? (uang / beratInternal) : (uang / beratPengepul);
+  const hargaPerKg2Desimal = Math.round(rawHargaPerKg * 100) / 100;
+
   Swal.fire({ title: 'Menyimpan...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
   const { error } = await sb.from('penjualan').insert([{
@@ -2760,7 +3139,7 @@ async function submitJual() {
     berat_internal: beratInternal,
     berat_pengepul: beratPengepul,
     uang,
-    harga_per_kg: Math.round(hargaPerKg)
+    harga_per_kg: hargaPerKg2Desimal
   }]);
 
   if (error) return Swal.fire('Gagal', error.message, 'error');
@@ -2775,19 +3154,28 @@ async function loadLaporanJual() {
   if (!tbody) return;
   tbody.innerHTML = '<tr><td colspan="7" class="text-center py-3">Memuat data penjualan...</td></tr>';
 
-  const { data, error } = await sb.from('penjualan').select('*').order('tgl_jual', { ascending: false });
-  if (error) return;
-  cacheDataJual = data || [];
+  try {
+    const data = await fetchAllRows('penjualan', 'id', false);
+    data.forEach(r => {
+      r.tgl_jual = normDate(r.tgl_jual);
+      r.tgl_mulai = normDate(r.tgl_mulai);
+      r.tgl_selesai = normDate(r.tgl_selesai);
+    });
+    data.sort((a, b) => (b.tgl_jual || '').localeCompare(a.tgl_jual || '') || (Number(b.id) - Number(a.id)));
+    cacheDataJual = data;
 
-  if (cacheDataJual.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">Belum ada riwayat penjualan.</td></tr>';
-    return;
+    if (cacheDataJual.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">Belum ada riwayat penjualan.</td></tr>';
+      return;
+    }
+
+    const isNasabah = ((session.role || '').toLowerCase() === 'nasabah');
+    const elTgl = document.getElementById(isNasabah ? 'cariTglJualNasabah' : 'cariTglJual');
+    if (elTgl && !elTgl.value) elTgl.value = cacheDataJual[0].tgl_jual;
+    jalankanFilterJual();
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="7" class="text-center text-danger py-3">Error: ${err.message}</td></tr>`;
   }
-
-  const isNasabah = ((session.role || '').toLowerCase() === 'nasabah');
-  const elTgl = document.getElementById(isNasabah ? 'cariTglJualNasabah' : 'cariTglJual');
-  if (elTgl && !elTgl.value) elTgl.value = cacheDataJual[0].tgl_jual;
-  jalankanFilterJual();
 }
 
 function jalankanFilterJual() {
@@ -2796,7 +3184,7 @@ function jalankanFilterJual() {
   const tbody = document.getElementById(isNasabah ? 'tableJualNasabahBody' : 'tableJualBody');
   if (!tbody) return;
 
-  const tglCari = elTgl ? elTgl.value : '';
+  const tglCari = normDate(elTgl ? elTgl.value : '');
   const filtered = cacheDataJual.filter(r => {
     if (!tglCari) return true;
     if (r.tgl_jual === tglCari) return true;
@@ -2818,7 +3206,7 @@ function jalankanFilterJual() {
         <td class="text-end">${(parseFloat(r.berat_internal) || 0).toFixed(2)}</td>
         <td class="text-end fw-bold">${(parseFloat(r.berat_pengepul) || 0).toFixed(2)}</td>
         <td class="text-end">${fmtRp(r.uang)}</td>
-        <td class="text-end text-success fw-bold">${fmtRp(r.harga_per_kg)}</td>
+        <td class="text-end text-success fw-bold">${fmtHargaKg(r.harga_per_kg)}</td>
         ${!isNasabah ? `<td class="text-center"><button class="btn btn-sm btn-outline-danger" onclick="hapusJual('${r.id}')"><i class="fas fa-trash"></i></button></td>` : ''}
       </tr>`;
     }).join('') + `<tr class="table-dark fw-bold">
@@ -2874,9 +3262,9 @@ function compressImageToBase64(file, maxWidth = 900, quality = 0.72) {
 }
 
 async function uploadNotaGlobal() {
-  const tgl = document.getElementById('tglNotaGlobal').value;
-  const periodeMulai = document.getElementById('periodeMulaiNota').value;
-  const periodeAkhir = document.getElementById('periodeAkhirNota').value;
+  const tgl = normDate(document.getElementById('tglNotaGlobal').value);
+  const periodeMulai = normDate(document.getElementById('periodeMulaiNota').value);
+  const periodeAkhir = normDate(document.getElementById('periodeAkhirNota').value);
   const keterangan = document.getElementById('ketNotaGlobal').value || '-';
   const file = document.getElementById('fotoNotaGlobal').files[0];
 
@@ -2904,20 +3292,24 @@ async function uploadNotaGlobal() {
 }
 
 async function muatFotoNota(tglISO) {
+  const tglCari = normDate(tglISO);
   const isNasabah = ((session.role || '').toLowerCase() === 'nasabah');
   const listFoto = document.getElementById(isNasabah ? 'listFotoNasabah' : 'listFotoFilter');
   const container = document.getElementById('containerBuktiFoto');
   if (!listFoto) return;
 
-  const { data } = await sb.from('nota_penjualan').select('*');
-  const cocok = (data || []).filter(n => {
-    if (n.periode_mulai && n.periode_akhir) return tglISO >= n.periode_mulai && tglISO <= n.periode_akhir;
-    return n.tanggal === tglISO;
+  const data = await fetchAllRows('nota_penjualan', 'id', false);
+  const cocok = data.filter(n => {
+    const pm = normDate(n.periode_mulai);
+    const pa = normDate(n.periode_akhir);
+    const t = normDate(n.tanggal);
+    if (pm && pa) return tglCari >= pm && tglCari <= pa;
+    return t === tglCari;
   });
 
   if (container) container.style.display = 'block';
   if (cocok.length === 0) {
-    listFoto.innerHTML = `<div class="alert alert-warning w-100 text-center mb-0">Tidak ada foto nota untuk tanggal ${isoToIndo(tglISO)}.</div>`;
+    listFoto.innerHTML = `<div class="alert alert-warning w-100 text-center mb-0">Tidak ada foto nota untuk tanggal ${isoToIndo(tglCari)}.</div>`;
     return;
   }
 
@@ -2938,20 +3330,23 @@ async function muatFotoNota(tglISO) {
 async function loadMasterJenis() {
   const tbody = document.getElementById('listJenisSampah');
   if (!tbody) return;
-  const { data } = await sb.from('jenis_sampah').select('*').order('nama');
+  const data = await fetchAllRows('jenis_sampah', 'nama', true);
   if (!data || data.length === 0) {
     tbody.innerHTML = '<tr><td colspan="3" class="text-center">Belum ada jenis sampah.</td></tr>';
     return;
   }
-  tbody.innerHTML = data.map((d, i) => `
-    <tr>
-      <td class="text-center">${i + 1}</td>
-      <td><strong>${d.nama}</strong></td>
-      <td class="text-center">
-        <button class="btn btn-danger btn-sm" onclick="hapusJenis('${d.id}', '${d.nama}')"><i class="bi bi-trash"></i> Hapus</button>
-      </td>
-    </tr>
-  `).join('');
+  tbody.innerHTML = data.map((d, i) => {
+    const namaAman = String(d.nama || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    return `
+      <tr>
+        <td class="text-center">${i + 1}</td>
+        <td><strong>${d.nama}</strong></td>
+        <td class="text-center">
+          <button class="btn btn-danger btn-sm" onclick="hapusJenis('${d.id}', '${namaAman}')"><i class="bi bi-trash"></i> Hapus</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
 }
 
 async function submitJenis() {
@@ -2977,7 +3372,7 @@ function hapusJenis(id, nama) {
 }
 
 // ============================================================
-// 12. DENDA & PENARIKAN DANA (SUPABASE)
+// 12. DENDA & PENARIKAN DANA (RUMUS EKSAK GAS)
 // ============================================================
 async function loadInfoDendaTerakhir() {
   const elText = document.getElementById('infoDendaText');
@@ -2991,24 +3386,43 @@ async function loadInfoDendaTerakhir() {
     periodeTampil = null;
     return;
   }
-  periodeTampil = { mulai: data[0].mulai, sampai: data[0].sampai };
+  periodeTampil = { mulai: normDate(data[0].mulai), sampai: normDate(data[0].sampai) };
   elText.innerHTML = `<b>Periode terakhir:</b> ${isoToIndo(periodeTampil.mulai)} s.d ${isoToIndo(periodeTampil.sampai)}`;
   if (btnBatal) btnBatal.classList.remove('d-none');
 }
 
 async function jalankanDendaOtomatis() {
-  const mulai = document.getElementById('tglDendaMulai').value;
-  const sampai = document.getElementById('tglDendaSampai').value;
+  const mulai = normDate(document.getElementById('tglDendaMulai').value);
+  const sampai = normDate(document.getElementById('tglDendaSampai').value);
   if (!mulai || !sampai) return Swal.fire('Perhatian', 'Pilih rentang tanggal terlebih dahulu.', 'warning');
+  if (mulai > sampai) return Swal.fire('Perhatian', 'Tanggal mulai tidak boleh lebih besar dari tanggal sampai.', 'warning');
 
   Swal.fire({ title: 'Memproses Denda...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-  const { nasabah, tabungan } = await fetchAllTables();
-  const aktif = nasabah.filter(n => (n.role || 'nasabah') !== 'admin' && (n.status || 'Aktif') === 'Aktif');
+  const { nasabah, tabungan, denda } = await fetchAllTables();
+
+  const labelPeriodeGAS = `Alpa Periode ${mulai} s.d ${sampai}`;
+  const sudahAdaPeriode = denda.some(d =>
+    (d.tipe === 'otomatis' && d.mulai === mulai && d.sampai === sampai) ||
+    String(d.ket || '').trim() === labelPeriodeGAS
+  );
+  if (sudahAdaPeriode) {
+    return Swal.fire('Periode Sudah Dicek', `Denda otomatis periode ${isoToIndo(mulai)} s.d ${isoToIndo(sampai)} sudah pernah dijalankan.`, 'warning');
+  }
+
+  const aktif = nasabah.filter(n =>
+    (n.role || 'nasabah').toLowerCase() !== 'admin' &&
+    (n.status || 'Aktif').toLowerCase() !== 'nonaktif'
+  );
   const setorIds = new Set(tabungan.filter(t => t.tgl >= mulai && t.tgl <= sampai).map(t => t.id_nasabah));
+  const sudahDidendaIds = new Set(
+    denda
+      .filter(d => (d.mulai === mulai && d.sampai === sampai) || String(d.ket || '').trim() === labelPeriodeGAS)
+      .map(d => d.id_nasabah)
+  );
 
   const records = [];
   aktif.forEach(n => {
-    if (!setorIds.has(n.id)) {
+    if (!setorIds.has(n.id) && !sudahDidendaIds.has(n.id)) {
       records.push({
         tgl: sampai,
         mulai,
@@ -3017,7 +3431,7 @@ async function jalankanDendaOtomatis() {
         id_nasabah: n.id,
         nama: n.nama,
         bidang: n.bidang || '-',
-        ket: `Tidak setor periode ${isoToIndo(mulai)} s.d ${isoToIndo(sampai)}`,
+        ket: labelPeriodeGAS,
         debit: 5000,
         kredit: 0
       });
@@ -3044,8 +3458,10 @@ async function batalkanDendaPeriode() {
 async function tampilkanTotalDenda(idNasabah) {
   const el = document.getElementById('infoTotalDenda');
   if (!el || !idNasabah) return;
-  const { data } = await sb.from('denda').select('debit, kredit').eq('id_nasabah', idNasabah);
-  const sisa = (data || []).reduce((s, d) => s + ((parseFloat(d.debit) || 0) - (parseFloat(d.kredit) || 0)), 0);
+  const allDenda = await fetchAllRows('denda', 'id', true);
+  const sisa = Math.max(0, allDenda
+    .filter(d => d.id_nasabah === idNasabah)
+    .reduce((s, d) => s + ((parseFloat(d.debit) || 0) - (parseFloat(d.kredit) || 0)), 0));
   el.textContent = sisa <= 0 ? 'Lunas' : fmtRp(sisa);
 }
 
@@ -3056,7 +3472,7 @@ async function submitBayarDenda() {
 
   const n = dataNasabahLengkap.find(x => x.id === idNasabah) || { nama: idNasabah, bidang: '-' };
   await sb.from('denda').insert([{
-    tgl: new Date().toISOString().split('T')[0],
+    tgl: todayWIB(),
     tipe: 'bayar',
     id_nasabah: idNasabah,
     nama: n.nama,
@@ -3074,10 +3490,13 @@ async function submitBayarDenda() {
 async function loadRiwayatDendaNasabah() {
   const tbody = document.getElementById('bodyDendaNasabah');
   const statusEl = document.getElementById('statusSisaDenda');
-  const { data } = await sb.from('denda').select('*').eq('id_nasabah', session.id).order('tgl', { ascending: false });
-  let totD = 0, totK = 0;
-  const list = data || [];
+  const allDenda = await fetchAllRows('denda', 'id', false);
+  const list = allDenda
+    .filter(r => r.id_nasabah === session.id)
+    .map(r => ({ ...r, tgl: normDate(r.tgl) }))
+    .sort((a, b) => (b.tgl || '').localeCompare(a.tgl || ''));
 
+  let totD = 0, totK = 0;
   tbody.innerHTML = list.length === 0
     ? '<tr><td colspan="4" class="text-center py-3 text-muted">Tidak ada catatan denda.</td></tr>'
     : list.map(r => {
@@ -3085,9 +3504,9 @@ async function loadRiwayatDendaNasabah() {
         return `<tr><td>${isoToIndo(r.tgl)}</td><td>${r.ket}</td><td class="text-danger">${r.debit ? fmtRp(r.debit) : '-'}</td><td class="text-success">${r.kredit ? fmtRp(r.kredit) : '-'}</td></tr>`;
       }).join('');
 
-  const sisa = totD - totK;
+  const sisa = Math.max(0, totD - totK);
   if (statusEl) {
-    statusEl.innerHTML = `<div class="p-3 bg-light border rounded-3"><small class="text-muted fw-bold">SISA TUNGGAKAN DENDA</small><h3 class="fw-bold ${sisa > 0 ? 'text-danger' : 'text-success'} mb-0">${fmtRp(Math.max(0, sisa))}</h3></div>`;
+    statusEl.innerHTML = `<div class="p-3 bg-light border rounded-3"><small class="text-muted fw-bold">SISA TUNGGAKAN DENDA</small><h3 class="fw-bold ${sisa > 0 ? 'text-danger' : 'text-success'} mb-0">${fmtRp(sisa)}</h3></div>`;
   }
 }
 
@@ -3096,7 +3515,7 @@ async function loadRiwayatDenda() {
   if (!tbody) return;
   const { nasabah, denda } = await fetchAllTables();
   const map = {};
-  nasabah.filter(n => (n.role || 'nasabah') !== 'admin').forEach(n => {
+  nasabah.filter(n => (n.role || 'nasabah').toLowerCase() !== 'admin').forEach(n => {
     map[n.id] = { nama: n.nama, bidang: n.bidang || '-', denda: 0, bayar: 0 };
   });
   denda.forEach(d => {
@@ -3105,10 +3524,10 @@ async function loadRiwayatDenda() {
     map[d.id_nasabah].bayar += parseFloat(d.kredit) || 0;
   });
 
-  const rows = Object.values(map).sort((a, b) => (b.denda - b.bayar) - (a.denda - a.bayar));
+  const rows = Object.values(map).sort((a, b) => Math.max(0, b.denda - b.bayar) - Math.max(0, a.denda - a.bayar));
   let gD = 0, gB = 0, gS = 0;
   tbody.innerHTML = rows.map((r, i) => {
-    const sisa = r.denda - r.bayar;
+    const sisa = Math.max(0, r.denda - r.bayar);
     gD += r.denda; gB += r.bayar; gS += sisa;
     return `<tr>
       <td class="text-center">${i + 1}</td>
@@ -3128,24 +3547,54 @@ async function loadRiwayatDenda() {
 function downloadRiwayatDenda() {
   const { jsPDF } = window.jspdf;
   const pdf = new jsPDF('p', 'mm', 'a4');
-  pdf.text('REKAPITULASI DENDA ANGGOTA - BANK SAMPAH SAKU HIJAU', 15, 20);
+  pdf.setFontSize(13);
+  pdf.text('REKAPITULASI DENDA ANGGOTA - BANK SAMPAH SAKU HIJAU', 15, 18);
+  pdf.setFontSize(9);
+  let y = 28;
+  document.querySelectorAll('#tabelRiwayatDendaBody tr').forEach(tr => {
+    const tds = tr.querySelectorAll('td');
+    if (tds.length === 6) {
+      if (y > 280) { pdf.addPage(); y = 20; }
+      pdf.text(`${tds[0].innerText}. ${tds[1].innerText} (${tds[2].innerText}) | Denda: ${tds[3].innerText} | Bayar: ${tds[4].innerText} | Sisa: ${tds[5].innerText}`, 15, y);
+      y += 6;
+    }
+  });
   pdf.save(`Rekap_Denda_${Date.now()}.pdf`);
 }
 
 // ============================================================
-// 13. PENARIKAN DANA
+// 13. PENARIKAN DANA (ITERASI 20 PUTARAN + SISA KE KAS GAS)
 // ============================================================
+function hitungPembagianOperasional(jumlah, daftarNasabah) {
+  let eligible = daftarNasabah.filter(n => n.saldo > 0);
+  let pot = 0;
+  for (let i = 0; i < 20 && eligible.length > 0; i++) {
+    pot = Math.floor(jumlah / eligible.length);
+    const next = eligible.filter(n => n.saldo >= pot);
+    if (next.length === eligible.length) break;
+    eligible = next;
+  }
+  const totalTerpotong = pot * eligible.length;
+  const sisaKeKas = Math.max(0, jumlah - totalTerpotong);
+  return { eligible, potonganPer: pot, totalTerpotong, sisaKeKas };
+}
+
 async function loadHalamanPenarikan() {
-  document.getElementById('tglPenarikan').value = new Date().toISOString().split('T')[0];
+  document.getElementById('tglPenarikan').value = todayWIB();
   const { nasabah, tabungan, penjualan, penarikan } = await fetchAllTables();
 
-  cacheSemuaNasabah = nasabah.filter(n => (n.role || 'nasabah') !== 'admin').map(n => {
-    const masuk = tabungan.filter(t => t.id_nasabah === n.id)
-      .reduce((s, t) => s + ((parseFloat(t.berat) || 0) * cariHargaPerKg(t.tgl, t.jenis, penjualan)), 0);
-    const keluar = penarikan.filter(p => p.id_nasabah === n.id)
-      .reduce((s, p) => s + (parseFloat(p.jumlah) || 0), 0);
-    return { ...n, saldo: Math.max(0, Math.round(masuk - keluar)) };
-  });
+  cacheSemuaNasabah = nasabah
+    .filter(n => (n.role || 'nasabah').toLowerCase() !== 'admin' && (n.status || 'Aktif').toLowerCase() !== 'nonaktif')
+    .map(n => {
+      const masuk = tabungan
+        .filter(t => t.id_nasabah === n.id)
+        .reduce((s, t) => s + hitungNilaiSetoran(t.berat, t.tgl, t.jenis, penjualan).nilaiDesimal, 0);
+      const keluar = penarikan
+        .filter(p => p.id_nasabah === n.id)
+        .reduce((s, p) => s + (parseFloat(p.jumlah) || 0), 0);
+      return { ...n, saldo: Math.max(0, Math.round(masuk) - Math.round(keluar)) };
+    })
+    .sort((a, b) => (a.nama || '').localeCompare(b.nama || ''));
 
   const select = document.getElementById('pilihNasabahPenarikan');
   select.innerHTML = '<option value="">-- Pilih Nasabah --</option>' +
@@ -3170,28 +3619,24 @@ function onNasabahPenarikanChange() {
 function onJumlahPenarikanChange() {
   if (document.querySelector('input[name="jenisPenarikan"]:checked')?.value !== 'operasional') return;
   const jumlah = parseFloat(document.getElementById('jumlahPenarikan').value) || 0;
-  let eligible = cacheSemuaNasabah.filter(n => n.saldo > 0);
-  let pot = 0;
-  for (let i = 0; i < 15 && eligible.length > 0; i++) {
-    pot = Math.floor(jumlah / eligible.length);
-    const next = eligible.filter(n => n.saldo >= pot);
-    if (next.length === eligible.length) break;
-    eligible = next;
-  }
+  const { eligible, potonganPer, sisaKeKas } = hitungPembagianOperasional(jumlah, cacheSemuaNasabah);
   document.getElementById('infoJumlahEligible').innerText = eligible.length;
-  document.getElementById('infoPotonganPer').innerText = fmtRp(pot);
+  document.getElementById('infoPotonganPer').innerText = fmtRp(potonganPer);
+  const elSisa = document.getElementById('infoSisaKeKas');
+  if (elSisa) elSisa.innerText = fmtRp(sisaKeKas);
 }
 
 async function submitPenarikan() {
   const jenis = document.querySelector('input[name="jenisPenarikan"]:checked')?.value;
-  const tgl = document.getElementById('tglPenarikan').value;
+  const tgl = normDate(document.getElementById('tglPenarikan').value);
   const jumlah = parseFloat(document.getElementById('jumlahPenarikan').value) || 0;
   const keterangan = document.getElementById('keteranganPenarikan').value || '-';
 
   if (!tgl || jumlah <= 0) return Swal.fire('Perhatian', 'Tanggal dan jumlah penarikan wajib diisi.', 'warning');
 
-  const refID = 'TRK-' + Date.now().toString().slice(-6);
+  const tsRef = formatTimestampRefWIB();
   const records = [];
+  let pesanSukses = 'Penarikan dana berhasil disimpan.';
 
   if (jenis === 'nasabah') {
     const idNasabah = document.getElementById('pilihNasabahPenarikan').value;
@@ -3200,29 +3645,40 @@ async function submitPenarikan() {
     if (jumlah > n.saldo) return Swal.fire('Saldo Kurang', `Saldo ${n.nama} hanya ${fmtRp(n.saldo)}.`, 'error');
 
     records.push({
-      tanggal: tgl, ref_id: refID, id_nasabah: n.id, nama: n.nama, bidang: n.bidang, jenis: 'Nasabah', jumlah, keterangan
+      tanggal: tgl,
+      ref_id: 'TRK-' + tsRef,
+      id_nasabah: n.id,
+      nama: n.nama,
+      bidang: n.bidang,
+      jenis: 'Nasabah',
+      jumlah,
+      keterangan
     });
   } else {
-    let eligible = cacheSemuaNasabah.filter(n => n.saldo > 0);
-    let pot = 0;
-    for (let i = 0; i < 15 && eligible.length > 0; i++) {
-      pot = Math.floor(jumlah / eligible.length);
-      const next = eligible.filter(n => n.saldo >= pot);
-      if (next.length === eligible.length) break;
-      eligible = next;
+    const { eligible, potonganPer, totalTerpotong, sisaKeKas } = hitungPembagianOperasional(jumlah, cacheSemuaNasabah);
+    if (eligible.length === 0 || potonganPer <= 0) {
+      return Swal.fire('Gagal', 'Tidak ada nasabah dengan saldo mencukupi.', 'error');
     }
-    if (eligible.length === 0 || pot <= 0) return Swal.fire('Gagal', 'Tidak ada nasabah dengan saldo mencukupi.', 'error');
 
+    const refOpr = 'OPR-' + tsRef;
     eligible.forEach(n => {
       records.push({
-        tanggal: tgl, ref_id: refID, id_nasabah: n.id, nama: n.nama, bidang: n.bidang, jenis: 'Operasional', jumlah: pot, keterangan
+        tanggal: tgl,
+        ref_id: refOpr,
+        id_nasabah: n.id,
+        nama: n.nama,
+        bidang: n.bidang,
+        jenis: 'Operasional',
+        jumlah: potonganPer,
+        keterangan
       });
     });
+    pesanSukses = `Dipotong dari ${eligible.length} nasabah @ ${fmtRp(potonganPer)} (Total: ${fmtRp(totalTerpotong)}, Sisa ke kas: ${fmtRp(sisaKeKas)}).`;
   }
 
   const { error } = await sb.from('penarikan').insert(records);
   if (error) return Swal.fire('Gagal', error.message, 'error');
-  Swal.fire('Berhasil', 'Penarikan dana berhasil disimpan.', 'success');
+  Swal.fire('Berhasil', pesanSukses, 'success');
   resetFormPenarikan();
   loadHalamanPenarikan();
 }
@@ -3232,18 +3688,24 @@ function resetFormPenarikan() {
   document.getElementById('keteranganPenarikan').value = '';
   document.getElementById('pilihNasabahPenarikan').value = '';
   document.getElementById('infoSaldoNasabah').innerText = '-';
+  document.getElementById('infoJumlahEligible').innerText = '0';
+  document.getElementById('infoPotonganPer').innerText = 'Rp 0';
+  const elSisa = document.getElementById('infoSisaKeKas');
+  if (elSisa) elSisa.innerText = 'Rp 0';
 }
 
 async function loadRiwayatPenarikan() {
-  const { data } = await sb.from('penarikan').select('*').order('tanggal', { ascending: false });
-  cacheRiwayatPenarikan = data || [];
+  const data = await fetchAllRows('penarikan', 'id', false);
+  data.forEach(d => { d.tanggal = normDate(d.tanggal); });
+  data.sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || '') || (Number(b.id) - Number(a.id)));
+  cacheRiwayatPenarikan = data;
   renderRiwayatPenarikan();
 }
 
 function renderRiwayatPenarikan() {
   const tbody = document.getElementById('tableRiwayatPenarikan');
   const fJenis = document.getElementById('filterJenisPenarikan').value;
-  const fTgl = document.getElementById('filterTglPenarikan').value;
+  const fTgl = normDate(document.getElementById('filterTglPenarikan').value);
   const list = cacheRiwayatPenarikan.filter(d => (!fJenis || d.jenis === fJenis) && (!fTgl || d.tanggal === fTgl));
 
   let total = 0;
@@ -3273,8 +3735,12 @@ function resetFilterPenarikan() {
 
 async function loadRiwayatPenarikanNasabah() {
   const tbody = document.getElementById('tableRiwayatPenarikanNasabah');
-  const { data } = await sb.from('penarikan').select('*').eq('id_nasabah', session.id).order('tanggal', { ascending: false });
-  const list = data || [];
+  const allPenarikan = await fetchAllRows('penarikan', 'id', false);
+  const list = allPenarikan
+    .filter(d => d.id_nasabah === session.id)
+    .map(d => ({ ...d, tanggal: normDate(d.tanggal) }))
+    .sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || ''));
+
   let total = 0;
   tbody.innerHTML = list.length === 0
     ? '<tr><td colspan="5" class="text-center py-3 text-muted">Belum ada riwayat penarikan.</td></tr>'
@@ -3291,8 +3757,10 @@ async function loadRiwayatPenarikanNasabah() {
 async function loadListNasabah() {
   const tbody = document.getElementById('tableListNasabah');
   if (!tbody) return;
-  const { data } = await sb.from('nasabah').select('*').neq('role', 'admin').order('nama');
-  dataNasabahLengkap = data || [];
+  const allNasabah = await fetchAllRows('nasabah', 'id', true);
+  dataNasabahLengkap = allNasabah
+    .filter(n => (n.role || 'nasabah').toLowerCase() !== 'admin')
+    .sort((a, b) => (a.nama || '').localeCompare(b.nama || ''));
 
   if (dataNasabahLengkap.length === 0) {
     tbody.innerHTML = '<tr><td colspan="5" class="text-center py-4 text-muted">Belum ada data nasabah.</td></tr>';
@@ -3300,7 +3768,10 @@ async function loadListNasabah() {
   }
 
   tbody.innerHTML = dataNasabahLengkap.map(n => {
-    const isAktif = (n.status || 'Aktif') === 'Aktif';
+    const isAktif = (n.status || 'Aktif').toLowerCase() !== 'nonaktif';
+    const userAman = String(n.username || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const namaAman = String(n.nama || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const bidangAman = String(n.bidang || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     return `<tr class="${isAktif ? '' : 'table-secondary'}">
       <td><strong>${n.username}</strong><br><small class="text-muted">${n.id}</small></td>
       <td>${n.nama}</td>
@@ -3308,11 +3779,11 @@ async function loadListNasabah() {
       <td class="text-center"><span class="badge ${isAktif ? 'bg-success' : 'bg-secondary'}">${n.status || 'Aktif'}</span></td>
       <td class="text-center">
         <div class="btn-group btn-group-sm">
-          <button class="btn btn-warning" onclick="editNasabah('${n.id}', '${n.username}', '${n.nama}', '${n.bidang}')"><i class="bi bi-pencil"></i></button>
+          <button class="btn btn-warning" onclick="editNasabah('${n.id}', '${userAman}', '${namaAman}', '${bidangAman}')"><i class="bi bi-pencil"></i></button>
           <button class="btn ${isAktif ? 'btn-secondary' : 'btn-success'}" onclick="toggleStatusNasabah('${n.id}', '${isAktif ? 'Nonaktif' : 'Aktif'}')">
             <i class="bi ${isAktif ? 'bi-person-x' : 'bi-person-check'}"></i>
           </button>
-          <button class="btn btn-danger" onclick="hapusNasabah('${n.id}', '${n.nama}')"><i class="bi bi-trash"></i></button>
+          <button class="btn btn-danger" onclick="hapusNasabah('${n.id}', '${namaAman}')"><i class="bi bi-trash"></i></button>
         </div>
       </td>
     </tr>`;
@@ -3350,13 +3821,15 @@ async function submitNasabah() {
 
   if (editId) {
     const updateObj = { nama, bidang, username };
-    if (password) updateObj.password = password;
+    if (password) updateObj.password = await sha256Hex(password);
     const { error } = await sb.from('nasabah').update(updateObj).eq('id', editId);
     if (error) return Swal.fire('Gagal', error.message, 'error');
   } else {
-    const idBaru = 'NSB' + Date.now().toString().slice(-5);
+    const allNasabah = await fetchAllRows('nasabah', 'id', true);
+    const idBaru = generateNextNasabahId(allNasabah.map(n => n.id));
+    const hashedPass = await sha256Hex(password || '123456');
     const { error } = await sb.from('nasabah').insert([{
-      id: idBaru, username, password: password || '123456', nama, bidang, role: 'nasabah', status: 'Aktif'
+      id: idBaru, username, password: hashedPass, nama, bidang, role: 'nasabah', status: 'Aktif'
     }]);
     if (error) return Swal.fire('Gagal', error.message, 'error');
   }
@@ -3370,6 +3843,7 @@ async function submitNasabah() {
 async function toggleStatusNasabah(id, statusBaru) {
   await sb.from('nasabah').update({ status: statusBaru }).eq('id', id);
   loadListNasabah();
+  refreshDropdowns();
 }
 
 function hapusNasabah(id, nama) {
@@ -3385,7 +3859,9 @@ function hapusNasabah(id, nama) {
 async function updateProfil() {
   const newPass = document.getElementById('profPass').value.trim();
   if (newPass.length < 6) return Swal.fire('Perhatian', 'Password minimal 6 karakter.', 'warning');
-  await sb.from('nasabah').update({ password: newPass }).eq('id', session.id);
+  const hashedPass = await sha256Hex(newPass);
+  const { error } = await sb.from('nasabah').update({ password: hashedPass }).eq('id', session.id);
+  if (error) return Swal.fire('Gagal', error.message, 'error');
   document.getElementById('profPass').value = '';
   Swal.fire('Berhasil', 'Password berhasil diperbarui.', 'success');
 }
@@ -3403,27 +3879,36 @@ async function loadLaporanNasabah() {
 
   let totalKotor = 0;
   semuaDataTabungan = milikSaya.map(t => {
-    const harga = cariHargaPerKg(t.tgl, t.jenis, penjualan);
-    const nilai = (parseFloat(t.berat) || 0) * harga;
-    totalKotor += nilai;
-    return [isoToIndo(t.tgl), t.id_nasabah, t.nama, t.jenis, t.berat, nilai, Math.round(nilai)];
+    const { hargaPerKg, nilaiDesimal, nilaiBulat } = hitungNilaiSetoran(t.berat, t.tgl, t.jenis, penjualan);
+    totalKotor += nilaiDesimal;
+    return [isoToIndo(t.tgl), t.id_nasabah, t.nama, t.jenis, t.berat, hargaPerKg, nilaiBulat];
   });
 
+  saldoBersihTabungan = Math.max(0, Math.round(totalKotor) - Math.round(totalTarik));
   currentPage = 1;
-  renderTabunganPage(totalKotor - totalTarik);
+  renderTabunganPage(saldoBersihTabungan, false);
 }
 
-function renderTabunganPage(saldoBersihOverride) {
+function gantiHalamanTabungan(delta) {
+  const totalPages = Math.max(1, Math.ceil(semuaDataTabungan.length / rowsPerPage));
+  currentPage = Math.min(totalPages, Math.max(1, currentPage + delta));
+  renderTabunganPage(saldoBersihTabungan, false);
+}
+
+function renderTabunganPage(saldoBersihOverride, showAllRows = false) {
   const tbody = document.getElementById('tableNasabahBody');
+  const pagDiv = document.getElementById('paginationTabungan');
   if (!tbody) return;
   if (semuaDataTabungan.length === 0) {
     tbody.innerHTML = '<tr><td colspan="6" style="border:1px solid black; text-align:center; padding:12px;">Belum ada riwayat tabungan.</td></tr>';
     document.getElementById('totalTabunganNasabah').innerText = 'Rp 0';
+    if (pagDiv) pagDiv.setAttribute('style', 'display: none !important;');
     return;
   }
 
-  const startIndex = (currentPage - 1) * rowsPerPage;
-  const pageData = semuaDataTabungan.slice(startIndex, startIndex + rowsPerPage);
+  const totalPages = Math.ceil(semuaDataTabungan.length / rowsPerPage);
+  const startIndex = showAllRows ? 0 : (currentPage - 1) * rowsPerPage;
+  const pageData = showAllRows ? semuaDataTabungan : semuaDataTabungan.slice(startIndex, startIndex + rowsPerPage);
 
   tbody.innerHTML = pageData.map((r, i) => `<tr>
     <td style="border: 1px solid black; text-align: center;">${startIndex + i + 1}</td>
@@ -3434,12 +3919,24 @@ function renderTabunganPage(saldoBersihOverride) {
     <td style="border: 1px solid black; text-align: center;">${r[5] > 0 ? '<span class="badge bg-success">Terverifikasi</span>' : '<span class="text-muted small">Diproses</span>'}</td>
   </tr>`).join('');
 
+  if (pagDiv) {
+    if (!showAllRows && totalPages > 1) {
+      pagDiv.setAttribute('style', 'display: flex !important; font-size: 12px;');
+      document.getElementById('infoHalamanTabungan').innerText = `Halaman ${currentPage} dari ${totalPages} (${semuaDataTabungan.length} setoran)`;
+      document.getElementById('btnPrevTabungan').disabled = currentPage <= 1;
+      document.getElementById('btnNextTabungan').disabled = currentPage >= totalPages;
+    } else {
+      pagDiv.setAttribute('style', 'display: none !important;');
+    }
+  }
+
   if (typeof saldoBersihOverride === 'number') {
     document.getElementById('totalTabunganNasabah').innerText = fmtRp(Math.max(0, saldoBersihOverride));
   }
 }
 
 function downloadTabunganPDF() {
+  renderTabunganPage(saldoBersihTabungan, true);
   const area = document.getElementById('areaKopTabungan');
   html2canvas(area, { scale: 2, backgroundColor: '#FFCC80' }).then(canvas => {
     const { jsPDF } = window.jspdf;
@@ -3447,6 +3944,7 @@ function downloadTabunganPDF() {
     const w = pdf.internal.pageSize.getWidth();
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 10, w, (canvas.height * w) / canvas.width);
     pdf.save(`Kartu_Tabungan_${session.nama || 'Nasabah'}.pdf`);
+    renderTabunganPage(saldoBersihTabungan, false);
   });
 }
 
@@ -3455,23 +3953,27 @@ function downloadTabunganPDF() {
 // ============================================================
 async function refreshDropdowns() {
   if (typeof $ === 'undefined' || typeof $.fn.select2 === 'undefined') return;
-  const [resN, resJ] = await Promise.all([
-    sb.from('nasabah').select('*').neq('role', 'admin').order('nama'),
-    sb.from('jenis_sampah').select('nama').order('nama')
+  const [allN, allJ] = await Promise.all([
+    fetchAllRows('nasabah', 'id', true),
+    fetchAllRows('jenis_sampah', 'nama', true)
   ]);
 
-  dataNasabahLengkap = resN.data || [];
-  const listJenis = (resJ.data || []).map(j => j.nama);
+  dataNasabahLengkap = allN
+    .filter(n => (n.role || 'nasabah').toLowerCase() !== 'admin')
+    .sort((a, b) => (a.nama || '').localeCompare(b.nama || ''));
+  const nasabahAktif = dataNasabahLengkap.filter(n => (n.status || 'Aktif').toLowerCase() !== 'nonaktif');
+  const listJenis = allJ.map(j => j.nama);
 
-  const htmlNasabah = '<option value=""></option>' + dataNasabahLengkap.map(n => `<option value="${n.id}">${n.nama} | ${n.bidang || '-'}</option>`).join('');
+  const htmlNasabahAktif = '<option value=""></option>' + nasabahAktif.map(n => `<option value="${n.id}">${n.nama} | ${n.bidang || '-'}</option>`).join('');
+  const htmlSemuaNasabah = '<option value=""></option>' + dataNasabahLengkap.map(n => `<option value="${n.id}">${n.nama} | ${n.bidang || '-'}</option>`).join('');
   const htmlJenis = '<option value=""></option>' + listJenis.map(j => `<option value="${j}">${j}</option>`).join('');
 
   ['#bankNasabah', '#dendaNasabah', '#bankJenis', '#jualJenis'].forEach(sel => {
     if ($(sel).data('select2')) $(sel).select2('destroy');
   });
 
-  $('#bankNasabah').html(htmlNasabah).select2({ placeholder: 'Cari Nama Nasabah...', allowClear: true, width: '100%' });
-  $('#dendaNasabah').html(htmlNasabah).select2({ placeholder: 'Pilih Nasabah...', allowClear: true, width: '100%' })
+  $('#bankNasabah').html(htmlNasabahAktif).select2({ placeholder: 'Cari Nama Nasabah...', allowClear: true, width: '100%' });
+  $('#dendaNasabah').html(htmlSemuaNasabah).select2({ placeholder: 'Pilih Nasabah...', allowClear: true, width: '100%' })
     .on('select2:select', e => tampilkanTotalDenda(e.params.data.id));
   $('#bankJenis').html(htmlJenis).select2({ placeholder: 'Pilih Jenis Sampah...', allowClear: true, width: '100%' });
   $('#jualJenis').html(htmlJenis).select2({ placeholder: 'Pilih Jenis...', allowClear: true, width: '100%' });
